@@ -1,0 +1,107 @@
+import cv2
+import numpy as np
+import pandas as pd
+import pytest
+import torch
+
+from lesion_occlusion.cbis import assign_splits, find_mask_file
+from lesion_occlusion.gradcam import GradCAM, mass_in_region
+from lesion_occlusion.imaging import prepare
+from lesion_occlusion.metrics import auroc_ci, summarise
+from lesion_occlusion.models import build_model, target_layer
+from lesion_occlusion.occlusion import dilate, random_region, standard_conditions
+
+
+@pytest.fixture
+def scene():
+    rng = np.random.default_rng(0)
+    image = np.zeros((256, 128), dtype=np.uint8)
+    cv2.ellipse(image, (0, 128), (110, 120), 0, -90, 90, 140, -1)
+    image = np.clip(image + rng.normal(0, 8, image.shape) * (image > 0), 0, 255).astype(np.uint8)
+    lesion = np.zeros_like(image, dtype=bool)
+    cv2.circle(lesion.view(np.uint8), (40, 120), 10, 1, -1)
+    image[lesion] = 220
+    tissue = image > 0
+    return image, lesion, tissue
+
+
+def test_every_condition_keeps_shape_and_hides_lesion(scene):
+    image, lesion, tissue = scene
+    rng = np.random.default_rng(0)
+    for condition in standard_conditions():
+        out = condition.apply(image, lesion, tissue, rng)
+        assert out.shape == image.shape and out.dtype == np.uint8
+        if condition.name.startswith(("blackout", "inpaint", "meanfill")):
+            assert out[lesion].mean() < 200, condition.name
+
+
+def test_random_region_avoids_lesion_and_stays_in_breast(scene):
+    _, lesion, tissue = scene
+    region = random_region(lesion, tissue, np.random.default_rng(1))
+    assert region.sum() == lesion.sum()
+    assert not (region & dilate(lesion, 10)).any()
+    assert (region & tissue).sum() / region.sum() > 0.95
+
+
+def test_prepare_flips_right_breast(scene):
+    image, lesion, _ = scene
+    flipped = image[:, ::-1].copy()
+    out, mask, tissue = prepare(flipped, lesion[:, ::-1].copy(), "RIGHT", (128, 64))
+    assert out.shape == (128, 64) and mask.any()
+    assert out[:, :8].mean() > out[:, -8:].mean()
+
+
+def test_find_mask_file_prefers_binary_full_size(tmp_path):
+    series = tmp_path / "1.2.3"
+    series.mkdir()
+    crop = np.random.default_rng(0).integers(0, 255, (40, 40), dtype=np.uint8)
+    mask = np.zeros((100, 80), dtype=np.uint8)
+    mask[10:30, 10:30] = 255
+    cv2.imwrite(str(series / "1-1.jpg"), crop)
+    cv2.imwrite(str(series / "1-2.jpg"), mask)
+    assert find_mask_file(tmp_path, "1.2.3", (100, 80)).name == "1-2.jpg"
+
+
+def test_splits_are_patient_disjoint():
+    table = pd.DataFrame(
+        {
+            "patient_id": [f"P{i // 2}" for i in range(40)] + ["P0", "P99"],
+            "malignant": [i % 2 for i in range(40)] + [1, 0],
+            "official_split": ["train"] * 40 + ["test", "test"],
+        }
+    )
+    out = assign_splits(table, val_fraction=0.25)
+    groups = {s: set(out.loc[out["split"] == s, "patient_id"]) for s in ("train", "val", "test")}
+    assert not groups["train"] & groups["val"]
+    assert not groups["train"] & groups["test"]
+    assert (out.loc[out["patient_id"] == "P0", "split"].isin(["test", "excluded"])).all()
+
+
+def test_metrics_and_summary():
+    rng = np.random.default_rng(0)
+    labels = rng.integers(0, 2, 200)
+    patients = np.arange(200) // 2
+    good = labels + rng.normal(0, 0.5, 200)
+    result = auroc_ci(labels, good, patients, n_boot=200)
+    assert result["ci_low"] < result["auroc"] < result["ci_high"]
+
+    frame = pd.DataFrame(
+        {
+            "image_key": np.tile(np.arange(200), 2),
+            "patient_id": np.tile(patients, 2),
+            "malignant": np.tile(labels, 2),
+            "condition": ["full"] * 200 + ["blackout_m0"] * 200,
+            "score": np.concatenate([good, rng.normal(0, 1, 200)]),
+        }
+    )
+    summary = summarise(frame, n_boot=200).set_index("condition")
+    assert summary.loc["blackout_m0", "delta_difference"] < 0
+
+
+def test_gradcam_on_both_architectures():
+    for architecture in ("resnet50", "efficientnet_b0"):
+        model = build_model(architecture, pretrained=False).eval()
+        cam = GradCAM(model, target_layer(model, architecture))
+        scores, maps = cam(torch.randn(2, 3, 128, 64))
+        assert scores.shape == (2,) and maps.shape == (2, 128, 64)
+        assert 0.0 <= mass_in_region(maps[0], np.ones((128, 64), dtype=bool)) <= 1.0

@@ -1,0 +1,112 @@
+"""Test-time interventions that hide or isolate the lesion.
+
+Every function takes a uint8 image, a boolean lesion mask and a boolean
+breast-tissue mask of the same shape, and returns a new uint8 image.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Callable
+
+import cv2
+import numpy as np
+
+
+def dilate(mask: np.ndarray, margin: int) -> np.ndarray:
+    if margin <= 0:
+        return mask
+    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * margin + 1, 2 * margin + 1))
+    return cv2.dilate(mask.astype(np.uint8), kernel) > 0
+
+
+def blackout(image: np.ndarray, region: np.ndarray) -> np.ndarray:
+    out = image.copy()
+    out[region] = 0
+    return out
+
+
+def mean_fill(image: np.ndarray, region: np.ndarray, tissue: np.ndarray) -> np.ndarray:
+    out = image.copy()
+    surround = tissue & ~region
+    out[region] = int(np.median(image[surround])) if surround.any() else 0
+    return out
+
+
+def blur(image: np.ndarray, region: np.ndarray, sigma: float = 15.0) -> np.ndarray:
+    blurred = cv2.GaussianBlur(image, (0, 0), sigma)
+    out = image.copy()
+    out[region] = blurred[region]
+    return out
+
+
+def inpaint(image: np.ndarray, region: np.ndarray, radius: int = 15) -> np.ndarray:
+    """Fill the region from the surrounding tissue with Telea's method."""
+    return cv2.inpaint(image, region.astype(np.uint8), radius, cv2.INPAINT_TELEA)
+
+
+def keep_only(image: np.ndarray, region: np.ndarray) -> np.ndarray:
+    out = np.zeros_like(image)
+    out[region] = image[region]
+    return out
+
+
+def random_region(lesion: np.ndarray, tissue: np.ndarray, rng: np.random.Generator, attempts: int = 200) -> np.ndarray:
+    """Move the lesion's shape to a random spot inside the breast that avoids the lesion.
+
+    Returns an empty mask when no such spot is found.
+    """
+    rows, cols = np.nonzero(lesion)
+    top, left = rows.min(), cols.min()
+    shape = lesion[top : rows.max() + 1, left : cols.max() + 1]
+    height, width = lesion.shape
+    avoid = dilate(lesion, 10)
+    for _ in range(attempts):
+        y = rng.integers(0, height - shape.shape[0] + 1)
+        x = rng.integers(0, width - shape.shape[1] + 1)
+        candidate = np.zeros_like(lesion)
+        candidate[y : y + shape.shape[0], x : x + shape.shape[1]] = shape
+        inside = (candidate & tissue).sum() / candidate.sum()
+        if inside > 0.95 and not (candidate & avoid).any():
+            return candidate
+    return np.zeros_like(lesion)
+
+
+@dataclass(frozen=True)
+class Condition:
+    name: str
+    apply: Callable[[np.ndarray, np.ndarray, np.ndarray, np.random.Generator], np.ndarray]
+    stochastic: bool = False
+    params: dict = field(default_factory=dict)
+
+
+def standard_conditions(margins: tuple[int, ...] = (0, 10, 25)) -> list[Condition]:
+    """The full set of conditions used in the experiment.
+
+    Margins are in pixels at the cached resolution.
+    """
+    conditions = [Condition("full", lambda im, les, tis, rng: im)]
+    for m in margins:
+        conditions += [
+            Condition(f"blackout_m{m}", lambda im, les, tis, rng, m=m: blackout(im, dilate(les, m)), params={"margin": m}),
+            Condition(f"meanfill_m{m}", lambda im, les, tis, rng, m=m: mean_fill(im, dilate(les, m), tis), params={"margin": m}),
+            Condition(f"blur_m{m}", lambda im, les, tis, rng, m=m: blur(im, dilate(les, m)), params={"margin": m}),
+            Condition(f"inpaint_m{m}", lambda im, les, tis, rng, m=m: inpaint(im, dilate(les, m)), params={"margin": m}),
+            Condition(
+                f"random_blackout_m{m}",
+                lambda im, les, tis, rng, m=m: blackout(im, dilate(random_region(les, tis, rng), m)),
+                stochastic=True,
+                params={"margin": m},
+            ),
+            Condition(
+                f"random_inpaint_m{m}",
+                lambda im, les, tis, rng, m=m: inpaint(im, dilate(random_region(les, tis, rng), m)),
+                stochastic=True,
+                params={"margin": m},
+            ),
+        ]
+    conditions += [
+        Condition("lesion_only_m0", lambda im, les, tis, rng: keep_only(im, les), params={"margin": 0}),
+        Condition("lesion_only_m25", lambda im, les, tis, rng: keep_only(im, dilate(les, 25)), params={"margin": 25}),
+    ]
+    return conditions

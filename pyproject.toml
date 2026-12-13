@@ -1,0 +1,32 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "lesion-occlusion"
+version = "0.1.0"
+description = "Lesion occlusion tests for mammography classifiers on CBIS-DDSM"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "Wilfred Ayine Asumboya" }]
+dependencies = [
+    "numpy>=1.24",
+    "pandas>=2.0",
+    "opencv-python-headless>=4.8",
+    "scikit-learn>=1.3",
+    "torch>=2.1",
+    "torchvision>=0.16",
+    "tqdm>=4.66",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=7.4"]
+
+[project.scripts]
+lo-preprocess = "lesion_occlusion.preprocess:main"
+lo-train = "lesion_occlusion.train:main"
+lo-occlude = "lesion_occlusion.experiment:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
