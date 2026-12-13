@@ -55,6 +55,16 @@ lo-train --cache cache --out runs --architecture resnet50 --seed 0
 Supported architectures are `resnet50` and `efficientnet_b0`, both initialised from
 ImageNet weights.
 
+## Test performance
+
+```bash
+lo-evaluate --cache cache --checkpoints runs/*.pt --out results
+```
+
+For each checkpoint this writes the test logit for every image, and a table with
+test AUROC overall and by view, each with a 95% patient-level bootstrap confidence
+interval, next to the validation AUROC used to choose the checkpoint.
+
 ## Occlusion experiment
 
 ```bash

@@ -27,6 +27,7 @@ dev = ["pytest>=7.4"]
 lo-preprocess = "lesion_occlusion.preprocess:main"
 lo-train = "lesion_occlusion.train:main"
 lo-occlude = "lesion_occlusion.experiment:main"
+lo-evaluate = "lesion_occlusion.evaluate:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
