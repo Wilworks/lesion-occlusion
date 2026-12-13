@@ -61,7 +61,7 @@ def train(
 
     model = build_model(architecture, pretrained).to(device)
     positives = train_set.table["malignant"].mean()
-    criterion = nn.BCEWithLogitsLoss(pos_weight=torch.tensor((1 - positives) / positives, device=device))
+    criterion = nn.BCEWithLogitsLoss(pos_weight=torch.tensor((1 - positives) / positives, dtype=torch.float32, device=device))
     optimizer = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=weight_decay)
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=epochs * len(train_loader))
     use_amp = device.type == "cuda"
