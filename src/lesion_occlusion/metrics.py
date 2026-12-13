@@ -42,22 +42,43 @@ def paired_auroc_difference(labels, scores_a, scores_b, patients, n_boot: int = 
     return {"difference": point, "ci_low": low, "ci_high": high, "p_value": p_value}
 
 
+def _wide(predictions: pd.DataFrame) -> pd.DataFrame:
+    wide = predictions.pivot_table(index=["image_key", "patient_id", "malignant"], columns="condition", values="score")
+    return wide.reset_index()
+
+
 def summarise(predictions: pd.DataFrame, reference: str = "full", n_boot: int = 2000) -> pd.DataFrame:
     """One row per condition: AUROC with CI and its paired difference from ``reference``.
 
     ``predictions`` holds one row per image and condition, with columns
     ``condition``, ``image_key``, ``patient_id``, ``malignant`` and ``score``.
+    Images missing a condition are left out of that condition's row.
     """
-    wide = predictions.pivot_table(index=["image_key", "patient_id", "malignant"], columns="condition", values="score")
-    wide = wide.reset_index()
+    wide = _wide(predictions)
     rows = []
     for condition in [c for c in wide.columns if c not in ("image_key", "patient_id", "malignant")]:
-        row = {"condition": condition}
-        row.update(auroc_ci(wide["malignant"], wide[condition], wide["patient_id"], n_boot))
+        both = wide.dropna(subset=[condition, reference])
+        row = {"condition": condition, "n_images": len(both)}
+        row.update(auroc_ci(both["malignant"], both[condition], both["patient_id"], n_boot))
         if condition != reference:
             diff = paired_auroc_difference(
-                wide["malignant"], wide[condition], wide[reference], wide["patient_id"], n_boot
+                both["malignant"], both[condition], both[reference], both["patient_id"], n_boot
             )
             row.update({f"delta_{k}": v for k, v in diff.items()})
         rows.append(row)
+    return pd.DataFrame(rows)
+
+
+def paired_comparisons(predictions: pd.DataFrame, pairs: list[tuple[str, str]], n_boot: int = 2000) -> pd.DataFrame:
+    """AUROC(a) - AUROC(b) for each pair, on the images that have both conditions."""
+    wide = _wide(predictions)
+    rows = []
+    for a, b in pairs:
+        if a not in wide.columns or b not in wide.columns:
+            continue
+        both = wide.dropna(subset=[a, b])
+        if both["malignant"].nunique() < 2:
+            continue
+        diff = paired_auroc_difference(both["malignant"], both[a], both[b], both["patient_id"], n_boot)
+        rows.append({"condition": a, "compared_with": b, "n_images": len(both), **diff})
     return pd.DataFrame(rows)

@@ -12,7 +12,7 @@ import pandas as pd
 from tqdm import tqdm
 
 from .cbis import assign_splits, build_image_table, find_mask_file
-from .imaging import IMAGE_SIZE, prepare
+from .imaging import IMAGE_SIZE, breast_mask, prepare
 
 
 def _process(row: dict, jpeg_dir: Path, out_dir: Path, size: tuple[int, int]) -> dict | None:
@@ -57,9 +57,26 @@ def build_cache(root: Path, out_dir: Path, size: tuple[int, int] = IMAGE_SIZE, w
     return kept
 
 
+def refresh_tissue(cache_dir: Path) -> pd.DataFrame:
+    """Rewrite the breast masks of an existing cache from its images, leaving the images unchanged."""
+    cache_dir = Path(cache_dir)
+    meta = pd.read_csv(cache_dir / "metadata.csv")
+    fractions = []
+    for name in tqdm(meta["file"], desc="breast masks"):
+        image = cv2.imread(str(cache_dir / "images" / name), cv2.IMREAD_GRAYSCALE)
+        lesion = cv2.imread(str(cache_dir / "lesions" / name), cv2.IMREAD_GRAYSCALE) > 127
+        tissue = breast_mask(image) | lesion
+        cv2.imwrite(str(cache_dir / "tissue" / name), tissue.astype(np.uint8) * 255)
+        fractions.append(float(lesion.sum() / tissue.sum()))
+    meta["lesion_fraction"] = fractions
+    meta.to_csv(cache_dir / "metadata.csv", index=False)
+    return meta
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--root", type=Path, required=True, help="CBIS-DDSM folder holding csv/ and jpeg/")
+    parser.add_argument("--root", type=Path, help="CBIS-DDSM folder holding csv/ and jpeg/")
+    parser.add_argument("--tissue-only", action="store_true", help="only rewrite the breast masks of an existing cache")
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--height", type=int, default=IMAGE_SIZE[0])
     parser.add_argument("--width", type=int, default=IMAGE_SIZE[1])
@@ -67,6 +84,12 @@ def main() -> None:
     parser.add_argument("--seed", type=int, default=0)
     args = parser.parse_args()
 
+    if args.tissue_only:
+        meta = refresh_tissue(args.out)
+        print(f"rewrote {len(meta)} breast masks; median lesion fraction {meta['lesion_fraction'].median():.4f}")
+        return
+    if args.root is None:
+        parser.error("--root is required unless --tissue-only is given")
     kept = build_cache(args.root, args.out, (args.height, args.width), args.workers, args.seed)
     print(kept.groupby("split")["malignant"].agg(["count", "sum"]).rename(columns={"sum": "malignant"}))
 

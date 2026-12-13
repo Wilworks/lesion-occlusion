@@ -5,9 +5,9 @@ import pytest
 import torch
 
 from lesion_occlusion.cbis import assign_splits, find_mask_file
-from lesion_occlusion.gradcam import GradCAM, mass_in_region
-from lesion_occlusion.imaging import prepare
-from lesion_occlusion.metrics import auroc_ci, summarise
+from lesion_occlusion.gradcam import GradCAM, cam_ratio, cam_share, hotspot, peak_in
+from lesion_occlusion.imaging import breast_mask, prepare
+from lesion_occlusion.metrics import auroc_ci, paired_comparisons, summarise
 from lesion_occlusion.models import build_model, target_layer
 from lesion_occlusion.occlusion import dilate, random_region, standard_conditions
 
@@ -104,4 +104,54 @@ def test_gradcam_on_both_architectures():
         cam = GradCAM(model, target_layer(model, architecture))
         scores, maps = cam(torch.randn(2, 3, 128, 64))
         assert scores.shape == (2,) and maps.shape == (2, 128, 64)
-        assert 0.0 <= mass_in_region(maps[0], np.ones((128, 64), dtype=bool)) <= 1.0
+        assert maps.min() >= 0.0 and maps.max() <= 1.0
+
+
+def test_breast_mask_drops_border_strip_and_keeps_fat():
+    image = np.zeros((512, 256), dtype=np.uint8)
+    cv2.ellipse(image, (0, 256), (200, 230), 0, -90, 90, 60, -1)
+    cv2.ellipse(image, (0, 256), (90, 110), 0, -90, 90, 200, -1)
+    image[:, -8:] = 250
+    image[-6:, :] = 250
+    mask = breast_mask(image)
+    assert not mask[:, -4:].any() and not mask[-3:, 128:].any()
+    assert mask[256, 150] and mask[256, 20]
+
+
+def test_cam_measures_and_hotspot():
+    tissue = np.ones((40, 40), dtype=bool)
+    lesion = np.zeros_like(tissue)
+    lesion[5:10, 5:10] = True
+    cam = np.zeros((40, 40))
+    cam[5:10, 5:10] = 1.0
+    cam[30:35, 30:35] = 0.5
+    assert cam_share(cam, lesion, tissue) == pytest.approx(25 / 37.5)
+    assert cam_ratio(cam, lesion, tissue) == pytest.approx((25 / 37.5) / (25 / 1600))
+    assert peak_in(cam, lesion, tissue) == 1.0
+    assert np.isnan(peak_in(np.zeros((40, 40)), lesion, tissue))
+    spot = hotspot(cam, tissue, lesion, 25)
+    assert spot.sum() == 25 and spot[30:35, 30:35].all() and not (spot & lesion).any()
+
+
+def test_random_region_respects_avoid(scene):
+    _, lesion, tissue = scene
+    avoid = np.zeros_like(lesion)
+    avoid[:, 60:] = True
+    region = random_region(lesion, tissue, np.random.default_rng(2), avoid=avoid)
+    assert region.any() and not (region & avoid).any()
+
+
+def test_paired_comparisons_skip_missing():
+    rng = np.random.default_rng(0)
+    labels = rng.integers(0, 2, 100)
+    frame = pd.DataFrame(
+        {
+            "image_key": np.tile(np.arange(100), 2),
+            "patient_id": np.tile(np.arange(100) // 2, 2),
+            "malignant": np.tile(labels, 2),
+            "condition": ["a"] * 100 + ["b"] * 100,
+            "score": np.concatenate([labels + rng.normal(0, 0.3, 100), rng.normal(0, 1, 100)]),
+        }
+    ).drop(index=[150, 151])
+    out = paired_comparisons(frame, [("a", "b"), ("a", "missing")], n_boot=100)
+    assert len(out) == 1 and out.iloc[0]["n_images"] == 98 and out.iloc[0]["difference"] > 0

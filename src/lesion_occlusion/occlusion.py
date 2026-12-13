@@ -51,16 +51,26 @@ def keep_only(image: np.ndarray, region: np.ndarray) -> np.ndarray:
     return out
 
 
-def random_region(lesion: np.ndarray, tissue: np.ndarray, rng: np.random.Generator, attempts: int = 200) -> np.ndarray:
-    """Move the lesion's shape to a random spot inside the breast that avoids the lesion.
+def random_region(
+    lesion: np.ndarray,
+    tissue: np.ndarray,
+    rng: np.random.Generator,
+    attempts: int = 200,
+    avoid: np.ndarray | None = None,
+) -> np.ndarray:
+    """Move the shape of ``lesion`` to a random spot inside the breast.
 
-    Returns an empty mask when no such spot is found.
+    The spot must lie at least 95% inside the breast and must not touch the
+    lesion widened by 10 pixels, nor ``avoid`` if given. Returns an empty mask
+    when no such spot is found.
     """
+    if not lesion.any():
+        return np.zeros_like(lesion)
     rows, cols = np.nonzero(lesion)
     top, left = rows.min(), cols.min()
     shape = lesion[top : rows.max() + 1, left : cols.max() + 1]
     height, width = lesion.shape
-    avoid = dilate(lesion, 10)
+    avoid = dilate(lesion, 10) if avoid is None else dilate(lesion, 10) | avoid
     for _ in range(attempts):
         y = rng.integers(0, height - shape.shape[0] + 1)
         x = rng.integers(0, width - shape.shape[1] + 1)
@@ -108,5 +118,14 @@ def standard_conditions(margins: tuple[int, ...] = (0, 10, 25)) -> list[Conditio
     conditions += [
         Condition("lesion_only_m0", lambda im, les, tis, rng: keep_only(im, les), params={"margin": 0}),
         Condition("lesion_only_m25", lambda im, les, tis, rng: keep_only(im, dilate(les, 25)), params={"margin": 25}),
+        Condition("breast_only", lambda im, les, tis, rng: keep_only(im, tis)),
     ]
     return conditions
+
+
+FILLS = {"blackout": blackout, "inpaint": inpaint}
+
+
+def hotspot_bases(margins: tuple[int, ...] = (0, 25), fills: tuple[str, ...] = ("blackout", "inpaint")) -> list[tuple[str, str, int]]:
+    """Occlusion conditions after which the Grad-CAM hotspot is also removed, as (name, fill, margin)."""
+    return [(f"{fill}_m{m}", fill, m) for fill in fills for m in margins]

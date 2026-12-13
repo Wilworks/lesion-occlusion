@@ -19,6 +19,9 @@ condition so heatmaps can be checked against what the model actually needs.
 | `inpaint_m*` | Lesion filled from the surrounding tissue (Telea inpainting) |
 | `random_blackout_m*`, `random_inpaint_m*` | A region of the same shape elsewhere in the breast, averaged over several draws |
 | `lesion_only_m{0,25}` | Everything outside the lesion set to zero |
+| `breast_only` | Everything outside the breast set to zero |
+| `{blackout,inpaint}_m{0,25}+hotspot` | After that occlusion, the Grad-CAM hotspot of the occluded image (same area as the removed region) is removed too |
+| `{blackout,inpaint}_m{0,25}+random` | The same, with a region of the hotspot's shape placed at random in the breast instead |
 
 Margins are in pixels at the cached resolution of 1024 × 512.
 
@@ -71,9 +74,26 @@ interval, next to the validation AUROC used to choose the checkpoint.
 lo-occlude --cache cache --checkpoints runs/*.pt --out results
 ```
 
-For each checkpoint this writes per-image predictions and a summary with AUROC,
-its 95% confidence interval, the paired difference from `full`, and the mean share
-of Grad-CAM mass on the lesion and on a 25-pixel ring around it.
+Grad-CAM always explains the malignant output. For each checkpoint this writes
+per-image predictions and three tables:
+
+- `*_summary.csv`: AUROC per condition with its 95% confidence interval, the paired
+  difference from `full`, and Grad-CAM measures within the breast: the share of the
+  map on the lesion, the ratio of that share to the lesion's share of the breast
+  (1 is chance), the same ratio for a 25-pixel ring, and how often the map's peak
+  falls on the lesion.
+- `*_confirmed_summary.csv`: the same AUROC analysis on the images whose Grad-CAM
+  peak lies on the lesion in the unaltered image.
+- `*_hotspot_summary.csv`: paired AUROC differences between removing the Grad-CAM
+  hotspot and removing a random region, after each occlusion.
+
+On a GPU-less machine this is slow; `notebooks/occlude_kaggle.ipynb` runs it on Kaggle.
+
+Breast masks in an existing cache can be rebuilt without touching the images:
+
+```bash
+lo-preprocess --tissue-only --out cache
+```
 
 ## License
 
