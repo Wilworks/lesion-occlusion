@@ -30,6 +30,7 @@ lo-train = "lesion_occlusion.train:main"
 lo-occlude = "lesion_occlusion.experiment:main"
 lo-evaluate = "lesion_occlusion.evaluate:main"
 lo-preprocess-cdd = "lesion_occlusion.cdd_cesm:main"
+lo-folds = "lesion_occlusion.folds:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

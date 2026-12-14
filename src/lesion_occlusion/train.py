@@ -48,6 +48,8 @@ def train(
     workers: int = 4,
     patience: int = 5,
     pretrained: bool = True,
+    init_checkpoint: Path | None = None,
+    tag: str = "",
 ) -> Path:
     seed_everything(seed)
     device = default_device()
@@ -59,7 +61,13 @@ def train(
     train_loader = DataLoader(train_set, batch_size, shuffle=True, num_workers=workers, pin_memory=True, drop_last=True)
     val_loader = DataLoader(val_set, batch_size, num_workers=workers, pin_memory=True)
 
-    model = build_model(architecture, pretrained).to(device)
+    model = build_model(architecture, pretrained and init_checkpoint is None)
+    if init_checkpoint is not None:
+        start = torch.load(init_checkpoint, map_location="cpu", weights_only=False)
+        if start["architecture"] != architecture:
+            raise ValueError(f"{init_checkpoint} is a {start['architecture']}, not a {architecture}")
+        model.load_state_dict(start["state_dict"])
+    model = model.to(device)
     positives = train_set.table["malignant"].mean()
     criterion = nn.BCEWithLogitsLoss(pos_weight=torch.tensor((1 - positives) / positives, dtype=torch.float32, device=device))
     optimizer = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=weight_decay)
@@ -67,7 +75,7 @@ def train(
     use_amp = device.type == "cuda"
     scaler = torch.amp.GradScaler(enabled=use_amp)
 
-    run_name = f"{architecture}_seed{seed}"
+    run_name = f"{architecture}_seed{seed}{tag}"
     checkpoint_path = out_dir / f"{run_name}.pt"
     history, best_auc, stale = [], -1.0, 0
 
@@ -122,6 +130,8 @@ def main() -> None:
     parser.add_argument("--lr", type=float, default=1e-4)
     parser.add_argument("--workers", type=int, default=4)
     parser.add_argument("--from-scratch", action="store_true", help="skip ImageNet weights")
+    parser.add_argument("--init", type=Path, help="start from this checkpoint instead of ImageNet weights")
+    parser.add_argument("--tag", default="", help="suffix for the run name, such as _cdd_fold0")
     args = parser.parse_args()
     train(
         args.cache,
@@ -133,6 +143,8 @@ def main() -> None:
         args.lr,
         workers=args.workers,
         pretrained=not args.from_scratch,
+        init_checkpoint=args.init,
+        tag=args.tag,
     )
 
 
