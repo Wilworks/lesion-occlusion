@@ -14,6 +14,7 @@ dependencies = [
     "numpy>=1.24",
     "pandas>=2.0",
     "opencv-python-headless>=4.8",
+    "openpyxl>=3.1",
     "scikit-learn>=1.3",
     "torch>=2.1",
     "torchvision>=0.16",
@@ -28,6 +29,7 @@ lo-preprocess = "lesion_occlusion.preprocess:main"
 lo-train = "lesion_occlusion.train:main"
 lo-occlude = "lesion_occlusion.experiment:main"
 lo-evaluate = "lesion_occlusion.evaluate:main"
+lo-preprocess-cdd = "lesion_occlusion.cdd_cesm:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
