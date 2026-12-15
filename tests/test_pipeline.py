@@ -181,3 +181,16 @@ def test_matched_random_region_avoids_lesion_and_prefers_similar_tissue():
     assert region.sum() == lesion.sum()
     assert not (region & dilate(lesion, 10)).any()
     assert np.nonzero(region)[1].max() < 50
+
+
+def test_summarise_handles_a_condition_with_one_class():
+    from lesion_occlusion.metrics import summarise
+
+    rows = []
+    for i in range(8):
+        rows.append({"image_key": f"k{i}", "patient_id": f"p{i}", "malignant": i % 2, "condition": "full", "score": i / 8})
+        if i % 2 == 0:
+            rows.append({"image_key": f"k{i}", "patient_id": f"p{i}", "malignant": 0, "condition": "sparse", "score": 0.5})
+    table = summarise(pd.DataFrame(rows), n_boot=20).set_index("condition")
+    assert np.isnan(table.loc["sparse"].get("auroc", np.nan))
+    assert table.loc["full", "auroc"] == 0.625

@@ -23,6 +23,8 @@ def auroc_ci(labels, scores, patients, n_boot: int = 2000, seed: int = 0, alpha:
     for idx in _patient_resamples(np.asarray(patients), n_boot, seed):
         if labels[idx].min() != labels[idx].max():
             draws.append(roc_auc_score(labels[idx], scores[idx]))
+    if not draws:
+        return {"auroc": point, "ci_low": np.nan, "ci_high": np.nan}
     low, high = np.quantile(draws, [alpha / 2, 1 - alpha / 2])
     return {"auroc": point, "ci_low": low, "ci_high": high}
 
@@ -37,6 +39,8 @@ def paired_auroc_difference(labels, scores_a, scores_b, patients, n_boot: int = 
         if labels[idx].min() != labels[idx].max():
             draws.append(roc_auc_score(labels[idx], scores_a[idx]) - roc_auc_score(labels[idx], scores_b[idx]))
     draws = np.asarray(draws)
+    if draws.size == 0:
+        return {"difference": point, "ci_low": np.nan, "ci_high": np.nan, "p_value": np.nan}
     low, high = np.quantile(draws, [0.025, 0.975])
     p_value = min(1.0, 2 * min((draws <= 0).mean(), (draws >= 0).mean()))
     return {"difference": point, "ci_low": low, "ci_high": high, "p_value": p_value}
@@ -59,6 +63,9 @@ def summarise(predictions: pd.DataFrame, reference: str = "full", n_boot: int = 
     for condition in [c for c in wide.columns if c not in ("image_key", "patient_id", "malignant")]:
         both = wide.dropna(subset=[condition, reference])
         row = {"condition": condition, "n_images": len(both)}
+        if both["malignant"].nunique() < 2:
+            rows.append(row)
+            continue
         row.update(auroc_ci(both["malignant"], both[condition], both["patient_id"], n_boot))
         if condition != reference:
             diff = paired_auroc_difference(
