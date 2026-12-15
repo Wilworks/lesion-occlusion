@@ -83,19 +83,32 @@ def random_region(
 
 
 def covering_disc(lesion: np.ndarray, margin: int = 10) -> np.ndarray:
-    """The smallest disc that covers the lesion widened by ``margin``.
+    """The smallest discs that cover each part of the lesion widened by ``margin``.
 
-    Removing a disc instead of the lesion's own outline leaves a hole whose
-    shape carries no information about the lesion's margin.
+    One disc is drawn per connected component, so two separate masses do not
+    get one large disc over the tissue between them. Removing discs instead of
+    the lesion's own outline hides the shape of its margin; the disc's size
+    still follows the lesion's size.
     """
     if not lesion.any():
         return np.zeros_like(lesion)
     widened = dilate(lesion, margin)
-    rows, cols = np.nonzero(widened)
-    (cx, cy), radius = cv2.minEnclosingCircle(np.stack([cols, rows], axis=1).astype(np.float32))
+    count, labels = cv2.connectedComponents(widened.astype(np.uint8))
     disc = np.zeros(lesion.shape, np.uint8)
-    cv2.circle(disc, (int(round(cx)), int(round(cy))), int(np.ceil(radius)) + 1, 1, -1)
+    for label in range(1, count):
+        rows, cols = np.nonzero(labels == label)
+        (cx, cy), radius = cv2.minEnclosingCircle(np.stack([cols, rows], axis=1).astype(np.float32))
+        cv2.circle(disc, (int(round(cx)), int(round(cy))), int(np.ceil(radius)) + 1, 1, -1)
     return (disc > 0) | widened
+
+
+def area_matched_outline(lesion: np.ndarray, target_area: int, max_margin: int = 200) -> np.ndarray:
+    """The lesion widened until its area first reaches ``target_area``: its own outline, the disc's area."""
+    for margin in range(0, max_margin + 1):
+        region = dilate(lesion, margin)
+        if region.sum() >= target_area:
+            return region
+    return dilate(lesion, max_margin)
 
 
 def _ring_mean(image: np.ndarray, region: np.ndarray, tissue: np.ndarray, width: int = 15) -> float:
@@ -192,11 +205,25 @@ def hotspot_bases(margins: tuple[int, ...] = (0, 25), fills: tuple[str, ...] = (
 
 
 def revision_conditions() -> list[Condition]:
-    """Conditions added in revision: a disc-shaped occluder, its density-matched control, and background only."""
+    """Conditions added in revision.
+
+    Disc-shaped occluders that hide the lesion's outline, the lesion's own outline widened to the
+    same area, density-matched random controls, and background only. A stochastic control whose
+    region could not be placed leaves the image unchanged and is dropped by the experiment, so
+    images without a placement are missing from that condition rather than scored as unaltered.
+    """
     return [
         Condition("full", lambda im, les, tis, rng: im),
         Condition("disc_blackout", lambda im, les, tis, rng: blackout(im, covering_disc(les))),
         Condition("disc_inpaint", lambda im, les, tis, rng: inpaint(im, covering_disc(les))),
+        Condition(
+            "areamatched_blackout",
+            lambda im, les, tis, rng: blackout(im, area_matched_outline(les, int(covering_disc(les).sum()))),
+        ),
+        Condition(
+            "areamatched_inpaint",
+            lambda im, les, tis, rng: inpaint(im, area_matched_outline(les, int(covering_disc(les).sum()))),
+        ),
         Condition(
             "matched_disc_blackout",
             lambda im, les, tis, rng: blackout(im, matched_random_region(covering_disc(les), les, tis, im, rng)),

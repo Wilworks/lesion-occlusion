@@ -194,3 +194,16 @@ def test_summarise_handles_a_condition_with_one_class():
     table = summarise(pd.DataFrame(rows), n_boot=20).set_index("condition")
     assert np.isnan(table.loc["sparse"].get("auroc", np.nan))
     assert table.loc["full", "auroc"] == 0.625
+
+
+def test_disc_per_component_and_area_matched_outline():
+    from lesion_occlusion.occlusion import area_matched_outline, covering_disc
+
+    lesion = np.zeros((300, 200), bool)
+    lesion[20:30, 20:30] = True
+    lesion[250:260, 150:160] = True
+    disc = covering_disc(lesion, margin=5)
+    assert not disc[140, 90]
+    region = area_matched_outline(lesion, int(disc.sum()))
+    assert region.sum() >= disc.sum()
+    assert (lesion & ~region).sum() == 0
