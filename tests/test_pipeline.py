@@ -155,3 +155,29 @@ def test_paired_comparisons_skip_missing():
     ).drop(index=[150, 151])
     out = paired_comparisons(frame, [("a", "b"), ("a", "missing")], n_boot=100)
     assert len(out) == 1 and out.iloc[0]["n_images"] == 98 and out.iloc[0]["difference"] > 0
+
+
+def test_covering_disc_covers_lesion_and_hides_its_outline():
+    from lesion_occlusion.occlusion import covering_disc, dilate
+
+    lesion = np.zeros((128, 64), bool)
+    lesion[40:50, 20:44] = True
+    disc = covering_disc(lesion, margin=5)
+    assert (dilate(lesion, 5) & ~disc).sum() == 0
+    rows, cols = np.nonzero(disc)
+    assert abs((rows.max() - rows.min()) - (cols.max() - cols.min())) <= 2
+
+
+def test_matched_random_region_avoids_lesion_and_prefers_similar_tissue():
+    from lesion_occlusion.occlusion import dilate, matched_random_region
+
+    rng = np.random.default_rng(0)
+    image = np.full((200, 100), 60, np.uint8)
+    image[:, 50:] = 200
+    tissue = np.ones_like(image, bool)
+    lesion = np.zeros_like(tissue)
+    lesion[20:30, 10:20] = True
+    region = matched_random_region(lesion, lesion, tissue, image, rng, attempts=400, pool=3)
+    assert region.sum() == lesion.sum()
+    assert not (region & dilate(lesion, 10)).any()
+    assert np.nonzero(region)[1].max() < 50

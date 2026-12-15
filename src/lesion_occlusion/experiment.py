@@ -14,7 +14,7 @@ from .data import MammogramDataset, to_tensor
 from .gradcam import GradCAM, cam_ratio, cam_share, hotspot, peak_in
 from .metrics import paired_comparisons, summarise
 from .models import default_device, load_checkpoint, target_layer
-from .occlusion import FILLS, dilate, hotspot_bases, random_region, standard_conditions
+from .occlusion import FILLS, dilate, hotspot_bases, random_region, revision_conditions, standard_conditions
 
 KEYS = ["image_key", "patient_id", "malignant", "view", "breast_density", "condition"]
 
@@ -29,7 +29,7 @@ def _score(cam: GradCAM, images: list[np.ndarray], device: torch.device, batch_s
     return np.concatenate(scores), np.concatenate(maps)
 
 
-def _image_records(cam, image, lesion, tissue, conditions, rng, device, batch_size, draws):
+def _image_records(cam, image, lesion, tissue, conditions, rng, device, batch_size, draws, hotspots=True):
     """Score every condition for one image, then the hotspot deletions that build on them."""
     ring = dilate(lesion, 25) & ~lesion
 
@@ -46,7 +46,7 @@ def _image_records(cam, image, lesion, tissue, conditions, rng, device, batch_si
     images_by_name = {name: altered for name, altered in zip(names, variants)}
 
     stage_two, stage_two_names = [], []
-    for base, fill_name, margin in hotspot_bases():
+    for base, fill_name, margin in hotspot_bases() if hotspots else []:
         if base not in maps_by_name:
             continue
         fill = FILLS[fill_name]
@@ -81,7 +81,13 @@ def _image_records(cam, image, lesion, tissue, conditions, rng, device, batch_si
 
 
 def run_checkpoint(
-    checkpoint: Path, cache_dir: Path, split: str = "test", draws: int = 5, batch_size: int = 8, seed: int = 0
+    checkpoint: Path,
+    cache_dir: Path,
+    split: str = "test",
+    draws: int = 5,
+    batch_size: int = 8,
+    seed: int = 0,
+    revision: bool = False,
 ) -> pd.DataFrame:
     device = default_device()
     model, meta = load_checkpoint(checkpoint, device)
@@ -92,14 +98,17 @@ def run_checkpoint(
         parameter.requires_grad_(True)
     cam = GradCAM(model, layer)
     dataset = MammogramDataset(cache_dir, split)
-    conditions = standard_conditions()
+    conditions = revision_conditions() if revision else standard_conditions()
     rng = np.random.default_rng(seed)
 
     records = []
     for index in tqdm(range(len(dataset)), desc=checkpoint.stem):
         image, lesion, tissue = dataset.load(index)
         info = dataset.table.iloc[index]
-        for record in _image_records(cam, image, lesion, tissue, conditions, rng, device, batch_size, draws):
+        records_for_image = _image_records(
+            cam, image, lesion, tissue, conditions, rng, device, batch_size, draws, hotspots=not revision
+        )
+        for record in records_for_image:
             records.append({key: info[key] for key in KEYS[:-1]} | record)
 
     predictions = pd.DataFrame(records)
@@ -150,22 +159,26 @@ def main() -> None:
     parser.add_argument("--draws", type=int, default=5)
     parser.add_argument("--batch-size", type=int, default=8)
     parser.add_argument("--n-boot", type=int, default=2000)
+    parser.add_argument("--revision", action="store_true", help="run only the conditions added in revision")
     args = parser.parse_args()
 
     args.out.mkdir(parents=True, exist_ok=True)
     for checkpoint in args.checkpoints:
-        path = args.out / f"{checkpoint.stem}_predictions.csv"
+        stem = f"{checkpoint.stem}_revision" if args.revision else checkpoint.stem
+        path = args.out / f"{stem}_predictions.csv"
         if path.exists():
             predictions = pd.read_csv(path)
         else:
-            predictions = run_checkpoint(checkpoint, args.cache, args.split, args.draws, args.batch_size)
+            predictions = run_checkpoint(
+                checkpoint, args.cache, args.split, args.draws, args.batch_size, revision=args.revision
+            )
             predictions.to_csv(path, index=False)
 
         for name, table in analyse(predictions, args.n_boot).items():
-            table.to_csv(args.out / f"{checkpoint.stem}_{name}.csv", index=False)
+            table.to_csv(args.out / f"{stem}_{name}.csv", index=False)
             if name == "summary":
                 columns = ["condition", "auroc", "delta_difference", "delta_ci_low", "delta_ci_high", "cam_lesion_ratio_median"]
-                print(checkpoint.stem)
+                print(stem)
                 print(table[columns].round(3).to_string(index=False))
 
 

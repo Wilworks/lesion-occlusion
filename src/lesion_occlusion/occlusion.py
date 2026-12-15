@@ -82,6 +82,66 @@ def random_region(
     return np.zeros_like(lesion)
 
 
+def covering_disc(lesion: np.ndarray, margin: int = 10) -> np.ndarray:
+    """The smallest disc that covers the lesion widened by ``margin``.
+
+    Removing a disc instead of the lesion's own outline leaves a hole whose
+    shape carries no information about the lesion's margin.
+    """
+    if not lesion.any():
+        return np.zeros_like(lesion)
+    widened = dilate(lesion, margin)
+    rows, cols = np.nonzero(widened)
+    (cx, cy), radius = cv2.minEnclosingCircle(np.stack([cols, rows], axis=1).astype(np.float32))
+    disc = np.zeros(lesion.shape, np.uint8)
+    cv2.circle(disc, (int(round(cx)), int(round(cy))), int(np.ceil(radius)) + 1, 1, -1)
+    return (disc > 0) | widened
+
+
+def _ring_mean(image: np.ndarray, region: np.ndarray, tissue: np.ndarray, width: int = 15) -> float:
+    ring = dilate(region, width) & ~region & tissue
+    return float(image[ring].mean()) if ring.any() else float("nan")
+
+
+def matched_random_region(
+    region: np.ndarray,
+    lesion: np.ndarray,
+    tissue: np.ndarray,
+    image: np.ndarray,
+    rng: np.random.Generator,
+    attempts: int = 300,
+    pool: int = 10,
+) -> np.ndarray:
+    """Move ``region`` to a random spot in the breast whose surrounding tissue matches the lesion's.
+
+    Candidate spots must lie at least 95% inside the breast and must not touch
+    the region or the lesion widened by 10 pixels. Among the valid candidates,
+    one is drawn at random from the ``pool`` whose mean intensity in a 15-pixel
+    ring is closest to that around the original region, so the control lands in
+    tissue of similar density. Returns an empty mask when no spot is found.
+    """
+    if not region.any():
+        return np.zeros_like(region)
+    rows, cols = np.nonzero(region)
+    top, left = rows.min(), cols.min()
+    shape = region[top : rows.max() + 1, left : cols.max() + 1]
+    height, width = region.shape
+    avoid = dilate(region | lesion, 10)
+    target = _ring_mean(image, region, tissue)
+    found = []
+    for _ in range(attempts):
+        y = rng.integers(0, height - shape.shape[0] + 1)
+        x = rng.integers(0, width - shape.shape[1] + 1)
+        candidate = np.zeros_like(region)
+        candidate[y : y + shape.shape[0], x : x + shape.shape[1]] = shape
+        if (candidate & tissue).sum() / candidate.sum() > 0.95 and not (candidate & avoid).any():
+            found.append((abs(_ring_mean(image, candidate, tissue) - target), candidate))
+    if not found:
+        return np.zeros_like(region)
+    found.sort(key=lambda item: item[0])
+    return found[rng.integers(0, min(pool, len(found)))][1]
+
+
 @dataclass(frozen=True)
 class Condition:
     name: str
@@ -129,3 +189,28 @@ FILLS = {"blackout": blackout, "inpaint": inpaint}
 def hotspot_bases(margins: tuple[int, ...] = (0, 25), fills: tuple[str, ...] = ("blackout", "inpaint")) -> list[tuple[str, str, int]]:
     """Occlusion conditions after which the Grad-CAM hotspot is also removed, as (name, fill, margin)."""
     return [(f"{fill}_m{m}", fill, m) for fill in fills for m in margins]
+
+
+def revision_conditions() -> list[Condition]:
+    """Conditions added in revision: a disc-shaped occluder, its density-matched control, and background only."""
+    return [
+        Condition("full", lambda im, les, tis, rng: im),
+        Condition("disc_blackout", lambda im, les, tis, rng: blackout(im, covering_disc(les))),
+        Condition("disc_inpaint", lambda im, les, tis, rng: inpaint(im, covering_disc(les))),
+        Condition(
+            "matched_disc_blackout",
+            lambda im, les, tis, rng: blackout(im, matched_random_region(covering_disc(les), les, tis, im, rng)),
+            stochastic=True,
+        ),
+        Condition(
+            "matched_disc_inpaint",
+            lambda im, les, tis, rng: inpaint(im, matched_random_region(covering_disc(les), les, tis, im, rng)),
+            stochastic=True,
+        ),
+        Condition(
+            "matched_random_inpaint_m0",
+            lambda im, les, tis, rng: inpaint(im, matched_random_region(les, les, tis, im, rng)),
+            stochastic=True,
+        ),
+        Condition("background_only", lambda im, les, tis, rng: keep_only(im, ~tis)),
+    ]
